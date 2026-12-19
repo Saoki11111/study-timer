@@ -1,14 +1,14 @@
-// StudyTimer - simple menu bar stopwatch for studying, with a break timer
-// Left click: start study / switch to break / switch back to study
-// Right click: menu (Study & Break totals, Open Report, Stop, Quit)
+// StudyTimer - simple menu bar stopwatch for studying (start/stop only)
+// Left click: start / stop. The clock shows today's study total.
+// Right click: menu (study totals, Open Report, Quit)
 // No window (menu bar + Dock icon for easy relaunch), no double-click reset.
 import Cocoa
 
 struct Persisted: Codable {
     var elapsed: Int = 0                 // legacy field (unused; kept so old data files still load)
     var dailyTotals: [String: Int] = [:] // "yyyy-MM-dd" -> study seconds
-    var breakElapsed: Int = 0            // current break (seconds)
-    var dailyBreakTotals: [String: Int] = [:] // "yyyy-MM-dd" -> break seconds
+    var breakElapsed: Int = 0            // legacy break field (kept so old data files still load; no longer counted)
+    var dailyBreakTotals: [String: Int] = [:] // legacy break totals (preserved in the file, not displayed)
 
     init() {}
     init(elapsed: Int, dailyTotals: [String: Int], breakElapsed: Int, dailyBreakTotals: [String: Int]) {
@@ -26,7 +26,7 @@ struct Persisted: Codable {
     }
 }
 
-enum Mode { case stopped, studying, breaking }
+enum Mode { case stopped, studying }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
@@ -91,28 +91,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if event.type == .rightMouseUp {
             showMenu()
         } else {
-            advanceMode()
+            toggleTimer()
         }
     }
 
-    /// Left click cycles: stopped -> studying -> breaking -> studying -> ...
-    private func advanceMode() {
-        switch mode {
-        case .stopped:
-            mode = .studying
-        case .studying:
-            mode = .breaking
-            breakElapsed = 0 // each break is measured from 0
-        case .breaking:
-            mode = .studying
-        }
-        syncTimer()
-        save()
-        updateTitle()
-    }
-
-    private func stopBoth() {
-        mode = .stopped
+    /// Left click toggles: stopped <-> studying
+    private func toggleTimer() {
+        mode = (mode == .stopped) ? .studying : .stopped
         syncTimer()
         save()
         updateTitle()
@@ -128,9 +113,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let key = self.dateFormatter.string(from: Date())
                 if self.mode == .studying {
                     self.dailyTotals[key, default: 0] += 1
-                } else if self.mode == .breaking {
-                    self.breakElapsed += 1
-                    self.dailyBreakTotals[key, default: 0] += 1
                 }
                 self.tickCount += 1
                 if self.tickCount % 5 == 0 { self.save() }
@@ -143,8 +125,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch mode {
         case .studying:
             statusItem?.button?.title = "▶ " + formatClock(totalForToday())
-        case .breaking:
-            statusItem?.button?.title = "☕ " + formatClock(breakElapsed)
         case .stopped:
             statusItem?.button?.title = "❚❚ " + formatClock(totalForToday())
         }
@@ -160,7 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
         }
         menu.addItem(infoItem("Study Today: \(formatTotal(totalForToday()))"))
-        menu.addItem(infoItem("Break Today: \(formatTotal(breakTotalForToday()))"))
         menu.addItem(infoItem("Study This Week: \(formatTotal(totalForThisWeek()))"))
         menu.addItem(infoItem("Study This Month: \(formatTotal(totalForThisMonth()))"))
 
@@ -172,20 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let switchTitle: String
-        switch mode {
-        case .stopped: switchTitle = "Start Study"
-        case .studying: switchTitle = "Take a Break"
-        case .breaking: switchTitle = "Back to Study"
-        }
-        let switchItem = NSMenuItem(title: switchTitle, action: #selector(menuAdvance), keyEquivalent: "")
+        let switchTitle = (mode == .stopped) ? "Start Study" : "Stop Study"
+        let switchItem = NSMenuItem(title: switchTitle, action: #selector(menuToggle), keyEquivalent: "")
         switchItem.target = self
         menu.addItem(switchItem)
-
-        let stopItem = NSMenuItem(title: "Stop Both Timers", action: #selector(menuStop), keyEquivalent: "")
-        stopItem.target = self
-        stopItem.isEnabled = (mode != .stopped)
-        menu.addItem(stopItem)
 
         menu.addItem(.separator())
 
@@ -239,25 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let todayStart = cal.startOfDay(for: now)
         let thisWeekStart = cal.dateInterval(of: .weekOfYear, for: now)!.start
 
-        // Donut: today's study vs break
-        let donutHTML: String = {
-            let s = totalForToday()
-            let b = breakTotalForToday()
-            let total = s + b
-            let circ = 339.292 // 2 * pi * 54
-            if total == 0 {
-                return """
-                <div class="donut-wrap"><svg width="180" height="180" viewBox="0 0 180 180"><circle cx="90" cy="90" r="54" fill="none" stroke="#e9e9ee" stroke-width="22"/></svg><div class="donut-legend"><div>今日はまだ記録がありません</div></div></div>
-                """
-            }
-            let frac = Double(s) / Double(total)
-            let studyLen = frac * circ
-            let studyPct = Int((frac * 100).rounded())
-            return """
-            <div class="donut-wrap"><svg width="180" height="180" viewBox="0 0 180 180"><circle cx="90" cy="90" r="54" fill="none" stroke="#f2a541" stroke-width="22"/><circle cx="90" cy="90" r="54" fill="none" stroke="#3a7bd5" stroke-width="22" stroke-dasharray="\(studyLen) \(circ)" transform="rotate(-90 90 90)"/><text x="90" y="86" text-anchor="middle" font-size="20" font-weight="700" fill="currentColor">\(formatTotal(total))</text><text x="90" y="108" text-anchor="middle" font-size="11" fill="#888">今日の合計</text></svg><div class="donut-legend"><div><span class="dot study"></span>勉強 \(formatTotal(s))（\(studyPct)%）</div><div><span class="dot brk"></span>休憩 \(formatTotal(b))（\(100 - studyPct)%）</div></div></div>
-            """
-        }()
-
         // Heatmap: last 15 weeks (columns = weeks, rows = Mon..Sun)
         let heatHTML: String = {
             let startMonday = cal.date(byAdding: .day, value: -14 * 7, to: thisWeekStart)!
@@ -290,12 +240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for d in 1...dayCount {
                 let day = cal.date(byAdding: .day, value: d - 1, to: first)!
                 let secs = dailyTotals[dateFormatter.string(from: day), default: 0]
-                let brk = dailyBreakTotals[dateFormatter.string(from: day), default: 0]
                 let isToday = cal.isDateInToday(day)
                 let cls = "mcal-cell \(levelClass(secs))\(isToday ? " today" : "")"
                 var label = ""
                 if secs > 0 { label += "<div class=\"mcal-min\">勉強 \(formatTotal(secs))</div>" }
-                if brk > 0 { label += "<div class=\"mcal-min brk\">休憩 \(formatTotal(brk))</div>" }
                 cells += "<div class=\"\(cls)\"><div class=\"mcal-day\">\(d)</div>\(label)</div>"
             }
             return "<div class=\"mcal\">\(cells)</div>"
@@ -360,15 +308,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           .mcal-cell.today { outline: 2px solid #3a7bd5; }
           .mcal-day { font-size: 12px; font-weight: 600; }
           .mcal-min { font-size: 11px; margin-top: 2px; }
-          .mcal-min.brk { opacity: .75; }
           .row2 { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
           .row2 .panel { flex: 1 1 330px; }
           .row2 h3 { font-size: 14px; margin: 0 0 12px; }
-          .donut-wrap { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
-          .donut-legend { font-size: 14px; line-height: 2; }
-          .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; }
-          .dot.study { background: #3a7bd5; }
-          .dot.brk { background: #f2a541; }
           .heat { display: grid; grid-template-rows: repeat(7, 12px); grid-auto-flow: column; grid-auto-columns: 12px; gap: 3px; }
           .cell { width: 12px; height: 12px; border-radius: 3px; }
           .cell.empty { background: transparent; }
@@ -396,13 +338,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         <div class="sub">\(nowLabel) 時点 ・ このファイルはあなたの Mac の中だけで作られています</div>
         <div class="cards">
           <div class="card"><div class="k">今日の勉強</div><div class="v">\(formatTotal(totalForToday()))</div></div>
-          <div class="card"><div class="k">今日の休憩</div><div class="v">\(formatTotal(breakTotalForToday()))</div></div>
           <div class="card"><div class="k">今週の勉強</div><div class="v">\(formatTotal(totalForThisWeek()))</div></div>
           <div class="card"><div class="k">今月の勉強</div><div class="v">\(formatTotal(totalForThisMonth()))</div></div>
           <div class="card"><div class="k">累計の勉強</div><div class="v">\(formatTotal(allTime))</div></div>
         </div>
         <div class="row2">
-          <div class="panel"><h3>今日の内訳（勉強 vs 休憩）</h3>\(donutHTML)</div>
           <div class="panel"><h3>直近15週のヒートマップ</h3>\(heatHTML)</div>
         </div>
         <h2>\(monthTitle) のカレンダー</h2>
@@ -414,8 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         """
     }
 
-    @objc private func menuAdvance() { advanceMode() }
-    @objc private func menuStop() { stopBoth() }
+    @objc private func menuToggle() { toggleTimer() }
 
     @objc private func menuQuit() {
         save()
@@ -425,10 +364,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Totals
     private func totalForToday() -> Int {
         dailyTotals[dateFormatter.string(from: Date()), default: 0]
-    }
-
-    private func breakTotalForToday() -> Int {
-        dailyBreakTotals[dateFormatter.string(from: Date()), default: 0]
     }
 
     private func totalForThisWeek() -> Int {
